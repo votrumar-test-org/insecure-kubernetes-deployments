@@ -1,9 +1,10 @@
 const { Sequelize, DataTypes } = require("sequelize");
-const sequelize = new Sequelize("sqlite:./data.db", {
+
+const sequelize = new Sequelize({
   dialect: "sqlite",
-  dialectOptions: {
-    multipleStatements: true, // Enable multiple statements
-  },
+  storage: "./data.db",
+  // Keep logs quiet during demo runs/tests
+  logging: false,
 });
 
 // Define User model
