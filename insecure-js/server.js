@@ -3,6 +3,7 @@ const _ = require('lodash');
 const qs = require('querystring');
 const semver = require('semver');
 const JSON5 = require('json5');
+const { QueryTypes } = require('sequelize');
 const { sequelize, User, Password } = require('./init_db');
 const sqlite3 = require("sqlite3").verbose();
 const db = new sqlite3.Database("./data.db");
@@ -114,8 +115,16 @@ const server = http.createServer((req, res) => {
           asyncTasks.push(
             (async () => {
               try {
-                const query = `SELECT product FROM Orders WHERE orderNumber = ${postData.orderNumber};`;
-                const result = await sequelize.query(query, { type: sequelize.QueryTypes.SELECT });
+                const orderNumber = Number.parseInt(postData.orderNumber, 10);
+                if (!Number.isFinite(orderNumber)) {
+                  throw new Error('Invalid orderNumber');
+                }
+
+                const query = "SELECT product FROM Orders WHERE orderNumber = :orderNumber";
+                const result = await sequelize.query(query, {
+                  type: QueryTypes.SELECT,
+                  replacements: { orderNumber },
+                });
                 responseMessages[index] += result.length > 0
                   ? `<p>Order details: <pre>${JSON.stringify(result, null, 2)}</pre></p>`
                   : `<p>No orders found for order number ${postData.orderNumber}</p>`;
@@ -155,7 +164,7 @@ const server = http.createServer((req, res) => {
             (async () => {
               try {
                 const users = await User.findAll({
-                  where: sequelize.literal(`username = "${postData.username}"`),
+                  where: { username: postData.username },
                 });
                 responseMessages[index] += users.length > 0
                   ? `<p>Users found: <ul>${users
