@@ -2,6 +2,8 @@ import os
 import tempfile
 import zipfile
 from flask import Flask, request, render_template, jsonify, url_for
+from markupsafe import escape
+import bleach
 from werkzeug.utils import secure_filename
 import shutil
 import threading
@@ -297,8 +299,34 @@ def view_result(analysis_id):
         return "No results available", 404
     
     # Convert markdown to HTML
-    html_content = markdown.markdown(result, extensions=['fenced_code', 'tables'])
-    
+    # Markdown parsing should never be able to crash the request handler.
+    try:
+        raw_html = markdown.markdown(result, extensions=['fenced_code', 'tables'])
+        html_content = bleach.clean(
+            raw_html,
+            tags=[
+                'p', 'pre', 'code',
+                'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+                'ul', 'ol', 'li',
+                'strong', 'em',
+                'blockquote', 'br', 'hr',
+                'table', 'thead', 'tbody', 'tr', 'th', 'td',
+                'a',
+            ],
+            attributes={
+                'a': ['href', 'title', 'rel'],
+                'code': ['class'],
+                'pre': ['class'],
+                'th': ['align'],
+                'td': ['align'],
+            },
+            protocols=['http', 'https', 'mailto'],
+            strip=True,
+        )
+    except Exception:
+        logger.exception("Markdown rendering failed; falling back to escaped text")
+        html_content = f"<pre>{escape(result)}</pre>"
+
     return render_template('view.html', content=html_content)
 
 if __name__ == '__main__':
