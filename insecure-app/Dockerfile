@@ -32,7 +32,4 @@ RUN python3 -m pip install --no-cache-dir -r requirements.txt
 # Create an uploads directory
 RUN mkdir /uploads
 
-# Install Flask in a weird way
-RUN python3 -m pip install Flask
-
 CMD ["python3", "/app/app.py"]
