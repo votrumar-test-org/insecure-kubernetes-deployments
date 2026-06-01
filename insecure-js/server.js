@@ -54,16 +54,9 @@ const server = http.createServer((req, res) => {
       let responseMessages = [];
 
       // CVE-2024-21541: dom-iterator
-      var PUT = require('dom-iterator');
-      global.CTF = function() { console.log("GLOBAL.CTF HIT") } // We want to prove we can execute this by using the package
-
-      var parser = require('mini-html-parser');
-      var html = '<h1></h1>'; // Any non-empty html should work
-      var parser = parser(html);
-      var node = parser.parse();
-      var it = PUT(node);
-      var next;
-      while (next = it.next("constructor.constructor('global.CTF()')()")) { }
+      // The previous code intentionally demonstrated server-side JS execution by
+      // passing a Function-constructor gadget string into dom-iterator's selector.
+      // That demo has been removed to avoid executing dynamic code on every POST.
 
       // Vulnerability: Missing SameSite Attribute on Cookies
       res.setHeader('Set-Cookie', `sessionToken=insecureToken; Path=/; HttpOnly; SameSite=None`);
