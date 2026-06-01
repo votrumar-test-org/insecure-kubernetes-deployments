@@ -1,4 +1,4 @@
-from flask import Flask, request, render_template, jsonify, redirect, url_for
+from flask import Flask, request, render_template, jsonify, redirect, url_for, abort
 import subprocess
 import os
 import sqlite3
@@ -13,6 +13,9 @@ aws_access_key_id = 'AKIA2JAPX77RGLB664VE'
 aws_secret = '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'
 
 app = Flask(__name__)
+
+# Basic request-size limit to reduce XML/body-based DoS risk.
+app.config['MAX_CONTENT_LENGTH'] = 256 * 1024  # 256KB
 
 # Get the script name from environment variable or default to empty string
 SCRIPT_NAME = os.environ.get('SCRIPT_NAME', '')
@@ -117,9 +120,13 @@ def result():
     # 6 - XML External Entity (XXE) Injection
     elif 'xml' in request.form:
         xml_data = request.form['xml']
+        # Defense-in-depth: reject overly large XML payloads before parsing.
+        if len(xml_data) > 256_000:
+            abort(413)
         try:
-            # Use lxml to parse the XML data
-            parser = etree.XMLParser(load_dtd=True, resolve_entities=True)
+            # Parse untrusted XML with DTD/entity resolution disabled to prevent XXE.
+            # (Upgrading lxml is necessary, but application-level hardening is still required.)
+            parser = etree.XMLParser(load_dtd=False, resolve_entities=False, no_network=True)
             tree = etree.fromstring(xml_data.encode(), parser)
             output = f"Parsed XML: {etree.tostring(tree, encoding='unicode')}"
         except Exception as e:
