@@ -4,6 +4,11 @@ from models import VideoGame, User
 from database import video_games, users
 import sqlite3
 import os
+import logging
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
 import requests
 from fastapi.responses import RedirectResponse
 from contextlib import asynccontextmanager
@@ -48,6 +53,56 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan
 )
+
+# Allowlist for outbound fetches. Extended via ALLOWED_FETCH_HOSTS env var.
+_DEFAULT_ALLOWED_FETCH_HOSTS = {"example.com"}
+ALLOWED_FETCH_HOSTS = _DEFAULT_ALLOWED_FETCH_HOSTS | {
+    h.strip()
+    for h in os.environ.get("ALLOWED_FETCH_HOSTS", "").split(",")
+    if h.strip()
+}
+
+
+def _resolve_public_ip(hostname: str, port: int) -> str:
+    try:
+        addrinfos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise HTTPException(status_code=400, detail="DNS resolution failed")
+
+    for _family, _type, _proto, _canonname, sockaddr in addrinfos:
+        ip_str = sockaddr[0]
+        ip = ipaddress.ip_address(ip_str)
+        if not ip.is_global:
+            continue
+        return ip_str
+
+    raise HTTPException(status_code=403, detail="Host not allowed")
+
+
+def _pin_outbound_http_url(url: str) -> tuple[str, dict]:
+    parsed = urlparse(url)
+
+    # Avoid DNS rebinding/TOCTOU by pinning the request to a validated IP.
+    if parsed.scheme != "http" or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Invalid URL")
+
+    if parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="Invalid URL")
+
+    hostname = parsed.hostname
+    if hostname in {"localhost"}:
+        raise HTTPException(status_code=403, detail="Host not allowed")
+
+    if hostname not in ALLOWED_FETCH_HOSTS:
+        raise HTTPException(status_code=403, detail="Host not allowed")
+
+    port = parsed.port or 80
+    ip_str = _resolve_public_ip(hostname, port)
+
+    pinned_netloc = f"{ip_str}:{port}" if port != 80 else ip_str
+    pinned_url = parsed._replace(netloc=pinned_netloc).geturl()
+    return pinned_url, {"Host": hostname}
+
 
 # Public endpoint to get basic video game info
 @app.get("/games")
@@ -202,12 +257,27 @@ def update_profile(username: str, email: str, Authorization: Optional[str] = Hea
 # Additional vulnerable endpoint: Server-Side Request Forgery (SSRF)
 @app.get("/fetch_url")
 def fetch_url_content(url: str):
-    # Vulnerability: No validation of the URL (API10:2019 - Unsafe Consumption of APIs)
+    # Note: This endpoint is intentionally present for security education, but it
+    # must not allow arbitrary internal/metadata network access.
+    pinned_url, pinned_headers = _pin_outbound_http_url(url)
+
+    logger = logging.getLogger(__name__)
+
     try:
-        response = requests.get(url)
-        return {"content": response.text}
-    except Exception as e:
-        return {"error": str(e)}
+        # Use a Session with trust_env disabled so attacker-controlled URLs can't
+        # trigger environment-based credential forwarding (e.g., .netrc / proxy).
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.get(
+                pinned_url,
+                headers=pinned_headers,
+                timeout=5,
+                allow_redirects=False,
+            )
+        return {"content": response.text[:200]}
+    except requests.RequestException:
+        logger.exception("fetch_url failed")
+        raise HTTPException(status_code=502, detail="Upstream fetch failed")
 
 # Additional vulnerable endpoint: Unvalidated Redirects and Forwards
 @app.get("/redirect")
