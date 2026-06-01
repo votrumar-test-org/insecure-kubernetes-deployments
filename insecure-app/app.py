@@ -25,6 +25,64 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(APP_DIR, 'data', 'tutorial.db')
 UPLOADS_DIR = os.path.join(APP_DIR, 'data', 'uploads')
 
+# Allowlist for outbound fetches. Extended via ALLOWED_FETCH_HOSTS env var.
+_DEFAULT_ALLOWED_FETCH_HOSTS = {"example.com"}
+ALLOWED_FETCH_HOSTS = _DEFAULT_ALLOWED_FETCH_HOSTS | {
+    h.strip() for h in os.environ.get("ALLOWED_FETCH_HOSTS", "").split(",") if h.strip()
+}
+
+# Allowlist of outbound headers that can be user-controlled.
+_ALLOWED_OUTBOUND_HEADER_NAMES = {"accept", "content-type", "user-agent"}
+
+
+def _resolve_public_ip(hostname: str, port: int) -> str:
+    try:
+        addrinfos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise ValueError("DNS resolution failed")
+
+    for _family, _type, _proto, _canonname, sockaddr in addrinfos:
+        ip_str = sockaddr[0]
+        ip = ipaddress.ip_address(ip_str)
+        if not ip.is_global:
+            continue
+        return ip_str
+
+    raise ValueError("Host not allowed")
+
+
+def _pin_outbound_http_url(url: str):
+    parsed = urlparse(url)
+
+    # Avoid DNS rebinding/TOCTOU by pinning the request to a validated IP.
+    if parsed.scheme != "http" or not parsed.hostname:
+        raise ValueError("Invalid URL")
+
+    if parsed.username or parsed.password:
+        raise ValueError("Invalid URL")
+
+    hostname = parsed.hostname
+    if hostname in {"localhost"}:
+        raise ValueError("Host not allowed")
+
+    if hostname not in ALLOWED_FETCH_HOSTS:
+        raise ValueError("Host not allowed")
+
+    port = parsed.port or 80
+    ip_str = _resolve_public_ip(hostname, port)
+
+    pinned_netloc = f"{ip_str}:{port}" if port != 80 else ip_str
+    pinned_url = parsed._replace(netloc=pinned_netloc).geturl()
+    return pinned_url, {"Host": hostname}
+
+
+def _filter_outbound_headers(headers: dict) -> dict:
+    safe: dict = {}
+    for k, v in headers.items():
+        if isinstance(k, str) and k.lower() in _ALLOWED_OUTBOUND_HEADER_NAMES:
+            safe[k] = str(v)
+    return safe
+
 def init_db():
     # Create data and uploads directories if they don't exist
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
@@ -138,8 +196,23 @@ def result():
             if 'data' in request.form:
                 data = request.form['data']
             
+            pinned_url, pinned_host_header = _pin_outbound_http_url(url)
+            headers = _filter_outbound_headers(headers)
+            pinned_headers = dict(pinned_host_header)
+            pinned_headers.update(headers)
+
             # Use POST method and handle data
-            response = requests.post(url, headers=headers, data=data, verify=False)
+            # Use a Session with trust_env disabled so attacker-controlled URLs can't
+            # trigger environment-based credential forwarding (e.g., .netrc / proxy).
+            with requests.Session() as session:
+                session.trust_env = False
+                response = session.post(
+                    pinned_url,
+                    headers=pinned_headers,
+                    data=data,
+                    timeout=5,
+                    allow_redirects=False,
+                )
             output = f"SSRF Response: {response.text[:200]}"
         except Exception as e:
             output = f"SSRF Error: {e}"
@@ -167,7 +240,8 @@ application = DispatcherMiddleware(Flask('dummy_app'), {
 })
 
 if __name__ == '__main__':
-    # Set environment to development for local testing
-    os.environ['FLASK_ENV'] = 'development'
-    run_simple('0.0.0.0', 8080, application, use_reloader=True, use_debugger=True)
+    # Never expose the interactive debugger on a network interface.
+    debug = os.environ.get('FLASK_DEBUG') == '1'
+    host = '127.0.0.1' if debug else '0.0.0.0'
+    run_simple(host, 8080, application, use_reloader=debug, use_debugger=debug)
 
