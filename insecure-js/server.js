@@ -3,6 +3,7 @@ const _ = require('lodash');
 const qs = require('querystring');
 const semver = require('semver');
 const JSON5 = require('json5');
+const { QueryTypes } = require('sequelize');
 const { sequelize, User, Password } = require('./init_db');
 const sqlite3 = require("sqlite3").verbose();
 const db = new sqlite3.Database("./data.db");
@@ -10,12 +11,21 @@ const mysql = require('mysql2');
 const fs = require('fs');
 const path = require('path');
 
+const escapeHtml = (value = '') =>
+  String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 // MySQL Connection Setup
+// Credentials must come from the environment (never hard-code secrets in source).
 const connection = mysql.createConnection({
-  host: 'localhost',
-  user: 'root',
-  password: 'topsecret',
-  database: 'database'
+  host: process.env.DB_HOST || 'localhost',
+  user: process.env.DB_USER || '',
+  password: process.env.DB_PASSWORD || '',
+  database: process.env.DB_NAME || 'database'
 });
 
 connection.connect((err) => {
@@ -71,35 +81,42 @@ const server = http.createServer((req, res) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('X-XSS-Protection', '0'); // Disable browser XSS protection for testing
 
-      // Placeholder for secret key 
-      const SECRET_KEY = process.env.SECRET_KEY || 'PLACEHOLDER_SECRET_KEY';
-      responseMessages.push(`<p>Current Secret Key: ${SECRET_KEY}</p>`);
+      // Do not disclose secrets in responses.
 
-      // SQL Injection via mysql, but doesn't actually run
+      // MySQL query (parameterized to avoid SQL injection)
       if (postData.orderNumber3) {
         try {
-            const query = `SELECT product FROM Orders WHERE orderNumber = ${postData.orderNumber3};`;
-            responseMessages.push(`<p>Executing SQL query: ${query}</p>`);
-        
-            connection.query(query, (err, rows) => {
-                if (err) {
-                    console.error("SQL query error:", err);
-                    responseMessages.push(`<p>An error occurred: ${err.message}</p>`);
-                } else {
-                    if (rows.length > 0) {
-                        responseMessages.push(`<p>Order details (Product only):</p><pre>${JSON.stringify(rows, null, 2)}</pre>`);
-                    } else {
-                        responseMessages.push(`<p>No orders found with order number ${postData.orderNumber3}</p>`);
-                    }
-                }
-              
-                if (res) {
-                    res.end(responseMessages.join(""));
-                }
-            });
+          const orderNumber3 = Number.parseInt(postData.orderNumber3, 10);
+          if (!Number.isFinite(orderNumber3)) {
+            throw new Error('Invalid orderNumber3');
+          }
+
+          const query = 'SELECT product FROM Orders WHERE orderNumber = ?';
+          responseMessages.push(
+            `<p>Executing SQL query: <code>${escapeHtml(query)}</code> [${escapeHtml(orderNumber3)}]</p>`
+          );
+
+          connection.query(query, [orderNumber3], (err, rows) => {
+            if (err) {
+              console.error('SQL query error:', err);
+              responseMessages.push(`<p>Request failed.</p>`);
+            } else if (rows.length > 0) {
+              responseMessages.push(
+                `<p>Order details (Product only):</p><pre>${escapeHtml(JSON.stringify(rows, null, 2))}</pre>`
+              );
+            } else {
+              responseMessages.push(
+                `<p>No orders found with order number ${escapeHtml(orderNumber3)}</p>`
+              );
+            }
+
+            if (res) {
+              res.end(responseMessages.join(''));
+            }
+          });
         } catch (error) {
-            console.error("SQL query execution error:", error);
-            responseMessages.push(`<p>An unexpected error occurred: ${error.message}</p>`);
+          console.error('SQL query execution error:', error);
+          responseMessages.push(`<p>Request failed.</p>`);
         }
       }
 
@@ -114,13 +131,25 @@ const server = http.createServer((req, res) => {
           asyncTasks.push(
             (async () => {
               try {
-                const query = `SELECT product FROM Orders WHERE orderNumber = ${postData.orderNumber};`;
-                const result = await sequelize.query(query, { type: sequelize.QueryTypes.SELECT });
+                const orderNumber = Number.parseInt(postData.orderNumber, 10);
+                if (!Number.isFinite(orderNumber)) {
+                  throw new Error('Invalid orderNumber');
+                }
+
+                const result = await sequelize.query(
+                  'SELECT product FROM Orders WHERE orderNumber = :orderNumber',
+                  {
+                    replacements: { orderNumber },
+                    type: QueryTypes.SELECT,
+                  }
+                );
+
                 responseMessages[index] += result.length > 0
-                  ? `<p>Order details: <pre>${JSON.stringify(result, null, 2)}</pre></p>`
-                  : `<p>No orders found for order number ${postData.orderNumber}</p>`;
+                  ? `<p>Order details: <pre>${escapeHtml(JSON.stringify(result, null, 2))}</pre></p>`
+                  : `<p>No orders found for order number ${escapeHtml(orderNumber)}</p>`;
               } catch (error) {
-                responseMessages[index] += `<p>Sequelize query error: ${error.message}</p>`;
+                console.error('Sequelize query error:', error);
+                responseMessages[index] += `<p>Sequelize query failed.</p>`;
               }
             })()
           );
@@ -132,14 +161,21 @@ const server = http.createServer((req, res) => {
           responseMessages.push(`<h3>2. SQLite Injection</h3>`); // Add header immediately
           asyncTasks.push(
             new Promise((resolve) => {
-              const query = `SELECT product FROM Orders WHERE orderNumber = ${postData.orderNumber2};`;
-              db.all(query, [], (err, rows) => {
+              const orderNumber2 = Number.parseInt(postData.orderNumber2, 10);
+              if (!Number.isFinite(orderNumber2)) {
+                responseMessages[index] += `<p>Invalid order number.</p>`;
+                resolve();
+                return;
+              }
+
+              const query = 'SELECT product FROM Orders WHERE orderNumber = ?';
+              db.all(query, [orderNumber2], (err, rows) => {
                 if (err) {
-                  responseMessages[index] += `<p>SQLite error: ${err.message}</p>`;
+                  responseMessages[index] += `<p>SQLite query failed.</p>`;
                 } else {
                   responseMessages[index] += rows.length > 0
-                    ? `<p>Order details: <pre>${JSON.stringify(rows, null, 2)}</pre></p>`
-                    : `<p>No orders found for order number ${postData.orderNumber2}</p>`;
+                    ? `<p>Order details: <pre>${escapeHtml(JSON.stringify(rows, null, 2))}</pre></p>`
+                    : `<p>No orders found for order number ${escapeHtml(orderNumber2)}</p>`;
                 }
                 resolve();
               });
@@ -147,42 +183,25 @@ const server = http.createServer((req, res) => {
           );
         }
 
-        // Sequelize FindAll Injection
+        // User lookup is disabled to avoid unauthenticated enumeration of user data.
         if (postData.username) {
           const index = responseMessages.length;
-          responseMessages.push(`<h3>3. Sequelize FindAll Injection</h3>`); // Add header immediately
+          responseMessages.push(`<h3>3. User Lookup (disabled)</h3>`);
           asyncTasks.push(
             (async () => {
-              try {
-                const users = await User.findAll({
-                  where: sequelize.literal(`username = "${postData.username}"`),
-                });
-                responseMessages[index] += users.length > 0
-                  ? `<p>Users found: <ul>${users
-                      .map((user) => `<li>Username: ${user.username}, Email: ${user.email}</li>`)
-                      .join('')}</ul></p>`
-                  : `<p>No users found</p>`;
-              } catch (error) {
-                responseMessages[index] += `<p>Sequelize findAll error: ${error.message}</p>`;
-              }
+              responseMessages[index] += `<p>User lookup is disabled.</p>`;
             })()
           );
         }
 
-        // Lodash Template Vulnerability
+        // Lodash template compilation on untrusted input can lead to RCE.
+        // Keep this endpoint functional, but do not compile attacker-controlled templates.
         if (postData.template) {
           const index = responseMessages.length;
-          responseMessages.push(`<h3>4. Lodash Template Vulnerability</h3>`); // Add header immediately
+          responseMessages.push(`<h3>4. Lodash Template Vulnerability (patched)</h3>`);
           asyncTasks.push(
             (async () => {
-              try {
-                const compiled = _.template(postData.template);
-                const output = compiled({});
-                console.log("Lodash Template output:", output);
-                responseMessages[index] += `<p>Template executed successfully. Output logged on the server.</p>`;
-              } catch (error) {
-                responseMessages[index] += `<p>Lodash template error: ${error.message}</p>`;
-              }
+              responseMessages[index] += `<p>Template compilation is disabled for security reasons.</p>`;
             })()
           );
         }
@@ -201,7 +220,7 @@ const server = http.createServer((req, res) => {
                   responseMessages[index] += `<p>No prototype pollution detected</p>`;
                 }
               } catch (error) {
-                responseMessages[index] += `<p>JSON5 parsing error: ${error.message}</p>`;
+                responseMessages[index] += `<p>JSON5 parsing failed.</p>`;
               }
             })()
           );
@@ -213,8 +232,8 @@ const server = http.createServer((req, res) => {
           responseMessages.push(`<h3>6. jQuery XSS Vulnerability</h3>`); // Add header immediately
           asyncTasks.push(
             (async () => {
-              const jqueryCode = `<script src="${postData.jqueryUrl}"></script>`;
-              responseMessages[index] += `<p>jQuery was loaded from user-provided URL:</p><pre>${jqueryCode}</pre>`;
+              const jqueryCode = `<script src="${String(postData.jqueryUrl)}"></script>`;
+              responseMessages[index] += `<p>jQuery was loaded from user-provided URL:</p><pre>${escapeHtml(jqueryCode)}</pre>`;
             })()
           );
         }
@@ -281,12 +300,10 @@ const server = http.createServer((req, res) => {
 
             <!-- 5. Lodash Template Processing -->
             <div>
-              <h3>5. Lodash Template Processing (CVE-2021-23337)</h3>
+              <h3>5. Lodash Template Processing (patched)</h3>
               <label for="template">Template String:</label>
-              <textarea id="template" name="template" rows="4">
-        <%= global.process.mainModule.require('child_process').execSync('ls -la') %>
-              </textarea>
-              <small>Try payload: <code><%= global.process.mainModule.require('child_process').execSync('ls -la') %></code></small>
+              <textarea id="template" name="template" rows="4" placeholder="Template execution is disabled on the server."></textarea>
+              <small>Template compilation is disabled for security reasons.</small>
             </div>
 
             <!-- 6. Semver ReDoS Vulnerability -->
@@ -328,4 +345,31 @@ const server = http.createServer((req, res) => {
 server.listen(port, hostname, async () => {
   await sequelize.sync();
   console.log(`Server running at http://${hostname}:${port}/`);
+});
+}/`);
+});
+URL:</label>
+              <input type="text" id="jqueryUrl" name="jqueryUrl" 
+                     value="http://sakurity.com/jqueryxss">
+              <small>Try payload: <code>http://sakurity.com/jqueryxss</code></small>
+            </div>
+            <input type="submit" value="Submit">
+          </form>
+          <p>Submit to test various package vulnerabilities on the server.</p>
+        </body>
+      </html>
+    `);
+  }
+});
+
+server.listen(port, hostname, async () => {
+  await sequelize.sync();
+  console.log(`Server running at http://${hostname}:${port}/`);
+});
+}/`);
+});
+ await sequelize.sync();
+  console.log(`Server running at http://${hostname}:${port}/`);
+});
+}/`);
 });
