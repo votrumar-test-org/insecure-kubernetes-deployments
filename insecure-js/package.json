@@ -1,7 +1,7 @@
 {
   "dependencies": {
     "@aikidosec/firewall": "^1.5.47",
-    "@babel/core": "7.0.0-rc.1",
+    "@babel/core": "7.1.6",
     "chart.js": "2.8.0",
     "chartist": "0.3.0",
     "dom-iterator": "^1.0.0",
@@ -18,12 +18,12 @@
     "**/lodash": "4.16.1",
     "semver": "5.4.1",
     "**/semver": "5.4.1",
-    "json5": "2.2.1",
-    "**/json5": "2.2.1"
+    "json5": "2.2.2",
+    "**/json5": "2.2.2"
   },
   "overrides": {
     "lodash": "4.16.1",
     "semver": "5.4.1",
-    "json5": "2.2.1"
+    "json5": "2.2.2"
   }
 }

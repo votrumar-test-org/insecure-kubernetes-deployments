@@ -194,7 +194,15 @@ const server = http.createServer((req, res) => {
           asyncTasks.push(
             (async () => {
               try {
-                const parsedObject = JSON5.parse(postData.json5data);
+                // Defense-in-depth: reject known prototype-pollution keys before parsing.
+                // This mitigates vulnerable parser behaviors that can mutate Object.prototype.
+                const json5Input = String(postData.json5data);
+                const hasPrototypeKeys = /(^|[\s,{])(?:__proto__|prototype|constructor)\s*:/i.test(json5Input);
+                if (hasPrototypeKeys) {
+                  throw new Error('Rejected unsafe keys in JSON5 input');
+                }
+
+                const parsedObject = JSON5.parse(json5Input);
                 if (parsedObject.polluted === "Prototype pollution successful!") {
                   responseMessages[index] += `<p>Prototype pollution detected!</p>`;
                 } else {
